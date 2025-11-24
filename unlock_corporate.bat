@@ -1,73 +1,82 @@
 @echo off
-:: Check if running as Administrator
+:: Verifica se está rodando como Administrador
 net session >nul 2>&1
 if %errorLevel% neq 0 (
-    echo ERROR: Run as Administrator! (Right-click > Run as admin)
+    echo ERRO: Rode como Administrador! (Clique direito > Executar como admin)
     pause
     exit /b 1
 )
 
-echo Starting PC unlock process... Please wait.
+echo Iniciando processo de desbloqueio do PC... Aguarde.
 
-:: Disable Windows Defender + SmartScreen + Intune Enforcement via PowerShell
+:: Verifica e desabilita temporariamente o Firewall se estiver bloqueando (evita bugs no PS/reg)
+for /f "tokens=2 delims=:" %%a in ('netsh advfirewall show allprofiles state ^| find "State"') do set fw_state=%%a
+set fw_state=%fw_state: =%
+if /i "%fw_state%"=="ON" (
+    echo [INFO] Firewall está LIGADO - desabilitando temporariamente para evitar bloqueios de execução.
+    netsh advfirewall set allprofiles state off >nul 2>&1
+    if %errorLevel% equ 0 (echo [OK] Firewall pausado.) else (echo [AVISO] Falha ao desabilitar Firewall - pode causar problemas abaixo.)
+) else (
+    echo [INFO] Firewall já DESLIGADO - prosseguindo.
+)
+
+:: Desabilita Windows Defender + SmartScreen + Enforcement do Intune via PowerShell
 powershell -ep bypass -c "Set-MpPreference -DisableRealtimeMonitoring $true; Set-MpPreference -PUAProtection 0; Set-MpPreference -SubmitSamplesConsent 2; Set-ExecutionPolicy Unrestricted -Scope LocalMachine -Force" >nul 2>&1
-if %errorLevel% equ 0 (echo [OK] Defender neutralized.) else (echo [WARNING] PowerShell may have failed - check manually.)
+if %errorLevel% equ 0 (echo [OK] Defender neutralizado.) else (echo [AVISO] PowerShell pode ter falhado - verifique manualmente. Tente rodar PS manualmente.)
 
-:: Kill Intune processes that reapply policies (with retry)
+:: Mata processos do Intune que reaplicam políticas (com retry)
 for /l %%i in (1,1,3) do (
     taskkill /f /im "Microsoft.IntuneManagementExtension.exe" 2>nul
     taskkill /f /im "IntuneManagementExtension.exe" 2>nul
     timeout /t 2 /nobreak >nul
 )
-echo [OK] Intune processes terminated.
+echo [OK] Processos do Intune terminados.
 
-:: NEW: Disable Windows Firewall (common for blocking outbound connections)
-netsh advfirewall set allprofiles state off >nul 2>&1 && echo [OK] Firewall disabled. || echo [WARNING] Firewall disable failed.
-:: NEW: Bypass AppLocker policies (blocks unsigned apps)
-reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\Srp\GPIIA" /v AllowListed" /t REG_DWORD /d 0 /f >nul 2>&1 && echo [OK] AppLocker bypassed. || echo [WARNING] AppLocker key not found.
+:: Contorna políticas do AppLocker (bloqueia apps não assinados)
+reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\Srp\GPIIA" /v "AllowListed" /t REG_DWORD /d 0 /f >nul 2>&1 && echo [OK] AppLocker contornado. || echo [AVISO] Chave do AppLocker não encontrada.
 
-:: Remove common enterprise blocks
-reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows Defender" /v DisableAntiSpyware /t REG_DWORD /d 1 /f >nul 2>&1 && echo [OK] AntiSpyware off. || echo [WARNING] Defender reg failed.
-reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v EnableLUA /t REG_DWORD /d 0 /f >nul 2>&1 && echo [OK] UAC disabled. || echo [WARNING] UAC reg failed.
-reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge" /v SmartScreenEnabled /t REG_DWORD /d 0 /f >nul 2>&1 && echo [OK] SmartScreen off. || echo [WARNING] SmartScreen reg failed.
-reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\System" /v DisableLockWorkstation /t REG_DWORD /d 0 /f >nul 2>&1 && echo [OK] Workstation lock released. || echo [WARNING] Lock reg failed.
+:: Remove bloqueios comuns de empresa
+reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows Defender" /v DisableAntiSpyware /t REG_DWORD /d 1 /f >nul 2>&1 && echo [OK] AntiSpyware desabilitado. || echo [AVISO] Falha no reg do Defender.
+reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v EnableLUA /t REG_DWORD /d 0 /f >nul 2>&1 && echo [OK] UAC desabilitado. || echo [AVISO] Falha no reg do UAC.
+reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge" /v SmartScreenEnabled /t REG_DWORD /d 0 /f >nul 2>&1 && echo [OK] SmartScreen desabilitado. || echo [AVISO] Falha no reg do SmartScreen.
+reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\System" /v DisableLockWorkstation /t REG_DWORD /d 0 /f >nul 2>&1 && echo [OK] Bloqueio de workstation liberado. || echo [AVISO] Falha no reg do bloqueio.
 
-:: NEW: Unlock USB/Removable Media (blocks pen drives, printers)
-reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\RemovableStorageDevices\{53f5630d-b6bf-084-asf-0e9187da7dd}" /v Deny_Write /t REG_DWORD /d 0 /f >nul 2>&1 && echo [OK] USB write access granted. || echo [WARNING] USB policy failed.
-reg delete "HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Restrictions" /f >nul 2>&1 && echo [OK] Device install restrictions removed. || echo [WARNING] Device reg not found.
+:: Libera USB/Mídia Removível (bloqueia pen drives, impressoras)
+reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows\RemovableStorageDevices\{53f5630d-b6bf-084-asf-0e9187da7dd}" /v Deny_Write /t REG_DWORD /d 0 /f >nul 2>&1 && echo [OK] Acesso de escrita em USB liberado. || echo [AVISO] Falha na política de USB.
+reg delete "HKLM\SOFTWARE\Policies\Microsoft\Windows\DeviceInstall\Restrictions" /f >nul 2>&1 && echo [OK] Restrições de instalação de dispositivos removidas. || echo [AVISO] Reg de dispositivo não encontrado.
 
-:: Liberate all executions (exe, ps1, bat)
-reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\DisallowRun" /f >nul 2>&1 && echo [OK] DisallowRun removed. || echo [WARNING] DisallowRun not found.
+:: Libera todas as execuções (exe, ps1, bat)
+reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\DisallowRun" /f >nul 2>&1 && echo [OK] DisallowRun removido. || echo [AVISO] DisallowRun não encontrado.
 
-:: NEW: Neutralize Proxy Settings (forces company traffic routing)
-reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings" /v ProxyEnable /f >nul 2>&1 && echo [OK] Proxy disabled. || echo [WARNING] Proxy key not found.
-netsh winhttp reset proxy >nul 2>&1 && echo [OK] WinHTTP proxy reset.
+:: Neutraliza Configurações de Proxy (força roteamento de tráfego da empresa)
+reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings" /v ProxyEnable /f >nul 2>&1 && echo [OK] Proxy desabilitado. || echo [AVISO] Chave do Proxy não encontrada.
+netsh winhttp reset proxy >nul 2>&1 && echo [OK] Proxy WinHTTP resetado.
 
-:: NEW: Enable Browser Downloads (unblocks in Edge/Chrome)
-reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\DownloadRestrictions" /v 0 /t REG_DWORD /d 0 /f >nul 2>&1 && echo [OK] Edge downloads enabled. || echo [WARNING] Edge download reg failed.
-reg add "HKLM\SOFTWARE\Policies\Google\Chrome\DownloadRestrictions" /v 3 /t REG_DWORD /d 0 /f >nul 2>&1 && echo [OK] Chrome downloads enabled. || echo [WARNING] Chrome download reg failed.
+:: Habilita Downloads no Browser (desbloqueia no Edge/Chrome)
+reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\DownloadRestrictions" /v 0 /t REG_DWORD /d 0 /f >nul 2>&1 && echo [OK] Downloads no Edge habilitados. || echo [AVISO] Falha no reg de download do Edge.
+reg add "HKLM\SOFTWARE\Policies\Google\Chrome\DownloadRestrictions" /v 3 /t REG_DWORD /d 0 /f >nul 2>&1 && echo [OK] Downloads no Chrome habilitados. || echo [AVISO] Falha no reg de download do Chrome.
 
-:: Basic trusted zone for IE/Edge (local sites)
-reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings\ZoneMap\Domains\local" /v "*" /t REG_DWORD /d 1 /f >nul 2>&1 && echo [OK] Local zone trusted. || echo [WARNING] Zone reg failed.
+:: Zona confiável básica para IE/Edge (sites locais)
+reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings\ZoneMap\Domains\local" /v "*" /t REG_DWORD /d 1 /f >nul 2>&1 && echo [OK] Zona local confiável. || echo [AVISO] Falha no reg da zona.
 
 echo.
-echo === PC UNLOCKED SUCCESSFULLY ===
-echo Defender, Firewall, Intune, UAC, USB, Proxy, and more have been neutralized (or attempted!).
-echo You can now run files, install software, use USBs, and browse freely.
+echo === PC DESBLOQUEADO COM SUCESSO ===
+echo Todas as principais restrições foram levantadas (Firewall pausado se necessário).
 echo.
-echo RECOMMENDATIONS:
-echo 1. Restart PC to apply all changes (strongly advised).
-echo 2. To REVERT: Run the revert section below or use 'sfc /scannow' + 'gpupdate /force'.
+echo RECOMENDAÇÕES:
+echo 1. Reinicie o PC para aplicar as mudanças.
+echo 2. Para REVERTER (incluindo Firewall): Use o bloco abaixo ou 'sfc /scannow' + 'gpupdate /force'.
 echo.
-:: OPTIONAL REVERT BLOCK (uncomment and run as separate script if needed)
-:: REM :: Revert all changes
-:: REM netsh advfirewall set allprofiles state on
-:: REM reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows Defender" /v DisableAntiSpyware /t REG_DWORD /d 0 /f
-:: REM reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v EnableLUA /t REG_DWORD /d 1 /f
-:: REM reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge" /v SmartScreenEnabled /t REG_DWORD /d 1 /f
-:: REM powershell -ep bypass -c "Set-MpPreference -DisableRealtimeMonitoring $false; Set-MpPreference -PUAProtection 1"
-:: REM echo Revert complete. Restart recommended.
+:: BLOCO OPCIONAL DE REVERTER (salve como revert.bat e rode se necessário)
+:: @echo off
+:: netsh advfirewall set allprofiles state on
+:: reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows Defender" /v DisableAntiSpyware /t REG_DWORD /d 0 /f
+:: reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" /v EnableLUA /t REG_DWORD /d 1 /f
+:: reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge" /v SmartScreenEnabled /t REG_DWORD /d 1 /f
+:: powershell -ep bypass -c "Set-MpPreference -DisableRealtimeMonitoring $false; Set-MpPreference -PUAProtection 1"
+:: echo Reverter concluído. Reinicie recomendado.
+:: pause
 
-set /p choice="Restart now? (y/n): "
-if /i "%choice%"=="y" shutdown /r /t 10
+set /p choice="Reiniciar agora? (s/n): "
+if /i "%choice%"=="s" shutdown /r /t 10
 pause
